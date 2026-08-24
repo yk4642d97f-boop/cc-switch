@@ -4373,9 +4373,11 @@ impl ProviderService {
             return Ok(true);
         }
 
-        // For other apps: Check if sync is needed (if this is current provider, or no current provider)
+        // For other apps, only an explicit live add may become the first
+        // current provider. Import-only and duplicate flows pass false and
+        // must remain database-only even when no current provider exists.
         let current = state.db.get_current_provider(app_type.as_str())?;
-        if current.is_none() {
+        if add_to_live && current.is_none() {
             // No current provider, set as current and sync. Managed Codex adds
             // use the transactional path above because token resolution can fail.
             state

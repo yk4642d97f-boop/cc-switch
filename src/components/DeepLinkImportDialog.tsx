@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
+import { AlertTriangle } from "lucide-react";
 import { PromptConfirmation } from "./deeplink/PromptConfirmation";
 import { McpConfirmation } from "./deeplink/McpConfirmation";
 import { SkillConfirmation } from "./deeplink/SkillConfirmation";
@@ -233,6 +234,16 @@ export function DeepLinkImportDialog() {
     () => (request ? parseDeepLinkConfigPreview(request) : null),
     [request],
   );
+  const isProviderResource =
+    !request?.resource || request.resource === "provider";
+  const isAdditiveProvider =
+    isProviderResource &&
+    ["opencode", "openclaw", "hermes"].includes(
+      request?.app?.toLowerCase() ?? "",
+    );
+  const shouldSwitchProvider =
+    isProviderResource && request?.enabled === true && !isAdditiveProvider;
+  const shouldApplyProvider = isAdditiveProvider && request?.enabled === true;
 
   /**
    * env 行：值经 `maskValue` 脱敏，键命中加载器控制变量时标记。
@@ -751,6 +762,45 @@ export function DeepLinkImportDialog() {
                     </div>
                   )}
 
+                  <div
+                    className={`rounded-lg border p-3 text-sm ${
+                      shouldSwitchProvider || shouldApplyProvider
+                        ? "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-amber-900/20 dark:text-amber-100"
+                        : "border-border-default bg-muted/30 text-foreground"
+                    }`}
+                  >
+                    <div className="flex items-start gap-2 font-medium">
+                      {shouldSwitchProvider && (
+                        <AlertTriangle
+                          className="mt-0.5 h-4 w-4 shrink-0"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span>
+                        {t(
+                          shouldSwitchProvider
+                            ? "deeplink.importAndSwitchTitle"
+                            : shouldApplyProvider
+                              ? "deeplink.importAndApplyTitle"
+                              : "deeplink.importOnlyTitle",
+                        )}
+                      </span>
+                    </div>
+                    <p
+                      className={`mt-1 text-xs leading-relaxed opacity-90 ${
+                        shouldSwitchProvider ? "pl-6" : ""
+                      }`}
+                    >
+                      {t(
+                        shouldSwitchProvider
+                          ? "deeplink.importAndSwitchDescription"
+                          : shouldApplyProvider
+                            ? "deeplink.importAndApplyDescription"
+                            : "deeplink.importOnlyDescription",
+                      )}
+                    </p>
+                  </div>
+
                   {/* Warning */}
                   <div className="rounded-lg bg-yellow-50 dark:bg-yellow-900/20 p-3 text-sm text-yellow-800 dark:text-yellow-200">
                     {t("deeplink.warning")}
@@ -768,7 +818,15 @@ export function DeepLinkImportDialog() {
                 {t("common.cancel")}
               </Button>
               <Button onClick={handleImport} disabled={isImporting}>
-                {isImporting ? t("deeplink.importing") : t("deeplink.import")}
+                {isImporting
+                  ? t("deeplink.importing")
+                  : t(
+                      shouldSwitchProvider
+                        ? "deeplink.importAndSwitch"
+                        : shouldApplyProvider
+                          ? "deeplink.importAndApply"
+                          : "deeplink.import",
+                    )}
               </Button>
             </DialogFooter>
           </>

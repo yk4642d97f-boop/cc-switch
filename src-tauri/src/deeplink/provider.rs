@@ -109,8 +109,9 @@ pub fn import_provider_from_deeplink(
 
     let provider_id = provider.id.clone();
 
-    // Use ProviderService to add the provider
-    ProviderService::add(state, app_type.clone(), provider, true)?;
+    // Import into CC Switch first. A deep link must not mutate the live client
+    // configuration unless the user explicitly confirmed `enabled=true`.
+    ProviderService::add(state, app_type.clone(), provider, false)?;
 
     // Add extra endpoints as custom endpoints (skip first one as it's the primary)
     for ep in all_endpoints.iter().skip(1) {

@@ -99,4 +99,85 @@ describe("DeepLinkImportDialog", () => {
     ).not.toBeInTheDocument();
     expect(screen.queryByText("脚本代码")).not.toBeInTheDocument();
   });
+
+  it("explains that the default provider import does not switch the current provider", async () => {
+    render(<DeepLinkImportDialog />, { wrapper: Wrapper });
+
+    act(() => {
+      emitTauriEvent("deeplink-import", {
+        version: "v1",
+        resource: "provider",
+        app: "codex",
+        name: "Import Only Provider",
+        homepage: "https://example.com",
+        endpoint: "https://api.example.com",
+        apiKey: "sk-provider-key",
+        model: "relay-model",
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("deeplink.importOnlyTitle")).toBeInTheDocument();
+    });
+    expect(
+      screen.getByText("deeplink.importOnlyDescription"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "deeplink.import" }),
+    ).toBeInTheDocument();
+  });
+
+  it("makes enabled=true explicit as an import-and-switch action", async () => {
+    render(<DeepLinkImportDialog />, { wrapper: Wrapper });
+
+    act(() => {
+      emitTauriEvent("deeplink-import", {
+        version: "v1",
+        resource: "provider",
+        app: "codex",
+        name: "Switch Provider",
+        homepage: "https://example.com",
+        endpoint: "https://api.example.com",
+        apiKey: "sk-provider-key",
+        model: "relay-model",
+        enabled: true,
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByText("deeplink.importAndSwitchTitle"),
+      ).toBeInTheDocument();
+    });
+    expect(
+      screen.getByRole("button", { name: "deeplink.importAndSwitch" }),
+    ).toBeInTheDocument();
+  });
+
+  it("uses apply wording for additive providers", async () => {
+    render(<DeepLinkImportDialog />, { wrapper: Wrapper });
+
+    act(() => {
+      emitTauriEvent("deeplink-import", {
+        version: "v1",
+        resource: "provider",
+        app: "openclaw",
+        name: "Additive Provider",
+        homepage: "https://example.com",
+        endpoint: "https://api.example.com",
+        apiKey: "sk-provider-key",
+        model: "relay-model",
+        enabled: true,
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "deeplink.importAndApply" }),
+      ).toBeInTheDocument();
+    });
+    expect(
+      screen.getByText("deeplink.importAndApplyTitle"),
+    ).toBeInTheDocument();
+  });
 });
