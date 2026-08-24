@@ -1,0 +1,250 @@
+name: Lele Public Release
+
+on:
+  push:
+    tags:
+      - "lele-v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: lele-release-${{ github.ref_name }}
+  cancel-in-progress: true
+
+env:
+  RELEASE_VERSION: 3.20.1-lele.1
+
+jobs:
+  build:
+    name: Build ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            label: Windows x64
+            platform: windows
+          - os: windows-11-arm
+            label: Windows ARM64
+            platform: windows
+            arch: arm64
+          - os: ubuntu-22.04
+            label: Linux x64
+            platform: linux
+          - os: ubuntu-22.04-arm
+            label: Linux ARM64
+            platform: linux
+            arch: arm64
+          - os: macos-14
+            label: macOS Universal
+            platform: macos
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Add Windows ARM64 target
+        if: matrix.platform == 'windows' && matrix.arch == 'arm64'
+        shell: pwsh
+        run: rustup target add aarch64-pc-windows-msvc
+
+      - name: Add macOS targets
+        if: matrix.platform == 'macos'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Install Linux dependencies
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config curl wget file patchelf libssl-dev rpm \
+            libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev \
+            || sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.0-dev
+          sudo apt-get install -y --no-install-recommends libsoup-3.0-dev \
+            || sudo apt-get install -y --no-install-recommends libsoup2.4-dev
+
+      - name: Setup pnpm
+        env:
+          COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+        run: |
+          corepack enable
+          corepack install
+          pnpm --version
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build Windows
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            throw 'TAURI_SIGNING_PRIVATE_KEY is not configured'
+          }
+          if ('${{ matrix.arch }}' -eq 'arm64') {
+            pnpm tauri build --target aarch64-pc-windows-msvc --bundles msi
+          } else {
+            pnpm tauri build
+          }
+
+      - name: Build Linux
+        if: matrix.platform == 'linux'
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$TAURI_SIGNING_PRIVATE_KEY"
+          pnpm tauri build --bundles appimage,deb,rpm
+
+      - name: Build macOS Universal
+        if: matrix.platform == 'macos'
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: "-"
+        run: |
+          set -euo pipefail
+          test -n "$TAURI_SIGNING_PRIVATE_KEY"
+          pnpm tauri build --target universal-apple-darwin
+
+      - name: Collect Windows assets
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          $suffix = if ('${{ matrix.arch }}' -eq 'arm64') { '-arm64' } else { '' }
+          $target = if ($suffix) { 'src-tauri/target/aarch64-pc-windows-msvc/release' } else { 'src-tauri/target/release' }
+          $msi = Get-ChildItem (Join-Path $target 'bundle/msi') -Filter '*.msi' -File | Select-Object -First 1
+          if ($null -eq $msi) { throw 'MSI was not produced' }
+          $name = "CC-Switch-$env:RELEASE_VERSION-Windows$suffix.msi"
+          Copy-Item $msi.FullName (Join-Path release-assets $name)
+          if (Test-Path "$($msi.FullName).sig") { Copy-Item "$($msi.FullName).sig" (Join-Path release-assets "$name.sig") }
+          $exe = Join-Path $target 'cc-switch.exe'
+          if (Test-Path $exe) {
+            $portable = Join-Path $env:RUNNER_TEMP 'cc-switch-portable'
+            New-Item -ItemType Directory -Force -Path $portable | Out-Null
+            Copy-Item $exe $portable
+            @('portable=true', "arch=$([string]::IsNullOrEmpty($suffix) ? 'x86_64' : 'arm64')") | Set-Content (Join-Path $portable 'portable.ini')
+            Compress-Archive -Path (Join-Path $portable '*') -DestinationPath (Join-Path 'release-assets' "CC-Switch-$env:RELEASE_VERSION-Windows$suffix-Portable.zip") -Force
+          }
+
+      - name: Collect Linux assets
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p release-assets
+          arch='${{ matrix.arch || 'x86_64' }}'
+          bundle=src-tauri/target/release/bundle
+          appimage=$(find "$bundle" -type f -iname '*.AppImage' | head -1)
+          deb=$(find "$bundle" -type f -name '*.deb' | head -1)
+          rpm=$(find "$bundle" -type f -name '*.rpm' | head -1)
+          test -n "$appimage" -a -n "$deb" -a -n "$rpm"
+          cp "$appimage" "release-assets/CC-Switch-$RELEASE_VERSION-Linux-$arch.AppImage"
+          test ! -f "$appimage.sig" || cp "$appimage.sig" "release-assets/CC-Switch-$RELEASE_VERSION-Linux-$arch.AppImage.sig"
+          cp "$deb" "release-assets/CC-Switch-$RELEASE_VERSION-Linux-$arch.deb"
+          cp "$rpm" "release-assets/CC-Switch-$RELEASE_VERSION-Linux-$arch.rpm"
+
+      - name: Collect macOS assets
+        if: matrix.platform == 'macos'
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p release-assets
+          bundle=src-tauri/target/universal-apple-darwin/release/bundle/macos
+          tarball=$(find "$bundle" -maxdepth 1 -type f -name '*.tar.gz' | head -1)
+          dmg=$(find "$bundle" -maxdepth 1 -type f -name '*.dmg' | head -1)
+          app=$(find "$bundle" -maxdepth 1 -type d -name '*.app' | head -1)
+          test -n "$tarball" -a -n "$dmg" -a -n "$app"
+          cp "$tarball" "release-assets/CC-Switch-$RELEASE_VERSION-macOS.tar.gz"
+          test ! -f "$tarball.sig" || cp "$tarball.sig" "release-assets/CC-Switch-$RELEASE_VERSION-macOS.tar.gz.sig"
+          cp "$dmg" "release-assets/CC-Switch-$RELEASE_VERSION-macOS.dmg"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "release-assets/CC-Switch-$RELEASE_VERSION-macOS.zip"
+
+      - name: Upload build assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: lele-assets-${{ matrix.platform }}-${{ matrix.arch || 'x86_64' }}
+          path: release-assets/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish Lele Release
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Download build assets
+        uses: actions/download-artifact@v4
+        with:
+          pattern: lele-assets-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate updater manifest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}"
+          sig() { cat "release-assets/$1.sig"; }
+          jq -n \
+            --arg version "$RELEASE_VERSION" \
+            --arg notes "Lele fork release: import safety and Codex profile tuning" \
+            --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --arg macurl "$base/CC-Switch-$RELEASE_VERSION-macOS.tar.gz" \
+            --rawfile macsig "release-assets/CC-Switch-$RELEASE_VERSION-macOS.tar.gz.sig" \
+            --arg winurl "$base/CC-Switch-$RELEASE_VERSION-Windows.msi" \
+            --rawfile winsig "release-assets/CC-Switch-$RELEASE_VERSION-Windows.msi.sig" \
+            --arg winarmurl "$base/CC-Switch-$RELEASE_VERSION-Windows-arm64.msi" \
+            --rawfile winarmsig "release-assets/CC-Switch-$RELEASE_VERSION-Windows-arm64.msi.sig" \
+            --arg linuxurl "$base/CC-Switch-$RELEASE_VERSION-Linux-x86_64.AppImage" \
+            --rawfile linuxsig "release-assets/CC-Switch-$RELEASE_VERSION-Linux-x86_64.AppImage.sig" \
+            --arg linuxarmurl "$base/CC-Switch-$RELEASE_VERSION-Linux-arm64.AppImage" \
+            --rawfile linuxarmsig "release-assets/CC-Switch-$RELEASE_VERSION-Linux-arm64.AppImage.sig" \
+            '{version:$version,notes:$notes,pub_date:$date,platforms:{"darwin-aarch64":{signature:$macsig,url:$macurl},"darwin-x86_64":{signature:$macsig,url:$macurl},"windows-x86_64":{signature:$winsig,url:$winurl},"windows-aarch64":{signature:$winarmsig,url:$winarmurl},"linux-x86_64":{signature:$linuxsig,url:$linuxurl},"linux-aarch64":{signature:$linuxarmsig,url:$linuxarmurl}}}' \
+            > latest.json
+
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: CC Switch Lele ${{ env.RELEASE_VERSION }}
+          prerelease: false
+          generate_release_notes: false
+          body: |
+            # CC Switch Lele ${{ env.RELEASE_VERSION }}
+
+            This is an independent community fork maintained by `yk4642d97f-boop`, released with upstream's permission. It is not an official release published by `farion1231/cc-switch`.
+
+            Included changes:
+            - Deep-link provider imports remain import-only unless `enabled=true` explicitly requests switching/applying.
+            - Codex deep links preserve only bounded, documented reasoning and transport settings.
+
+            Download the installer for your platform below. macOS packages are ad-hoc signed and are not Apple-notarized; Windows and Linux packages are not platform-signed. Tauri updater artifacts are signed with this fork's updater key and are verified by this fork's builds.
+          files: |
+            release-assets/*
+            latest.json
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
